@@ -62,7 +62,9 @@
           <button data-f="all" class="active">全部</button>
           <button data-f="auto">自动</button>
           <button data-f="manual">手动锁定</button>
+          <button data-f="alias">别名</button>
         </div>
+        <button class="btn ghost mini" id="aliasAddBtn" title="把一个自定义名字绑定到库内频道，查询该名字返回绑定频道的节目">＋ 别名</button>
       </div>
     </div>
     <div class="hint note">
@@ -79,7 +81,7 @@
             <th style="width:110px">备用源</th>
             <th style="width:100px">更新时间</th>
             <th style="width:90px">首页显示</th>
-            <th style="width:150px">操作</th>
+            <th style="width:185px">操作</th>
           </tr>
         </thead>
         <tbody id="bindRows"></tbody>
@@ -144,7 +146,7 @@
         <button class="btn" id="iconBindSaveBtn">绑定</button>
       </div>
     </div>
-  </section>
+  </div>
 
   <!-- 源编辑弹窗 -->
   <div class="modal-mask" id="sourceModal" hidden>
@@ -170,6 +172,26 @@
       <div class="modal-actions">
         <button class="btn ghost" data-close>取消</button>
         <button class="btn" id="saveSourceBtn">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 添加别名绑定弹窗：自定义名字（播放器里的写法）→ 库内频道 -->
+  <div class="modal-mask" id="aliasModal" hidden>
+    <div class="modal">
+      <h3>添加别名绑定</h3>
+      <div class="hint">把播放器里实际使用的名字（库内没有的写法，如「凤凰卫视中文台」）绑定到库内频道，查询该名字即返回绑定频道的节目。同名保存即覆盖改绑。</div>
+      <label>别名（自定义查询名）
+        <input id="aliasName" placeholder="如：凤凰卫视中文台">
+      </label>
+      <div class="hint" id="aliasTargetInfo" hidden></div>
+      <label id="aliasTargetLabel">目标频道名（输入自动补全，选择候选来源）
+        <input id="aliasTarget" list="channelNames" placeholder="如：凤凰中文">
+      </label>
+      <div id="aliasCands" class="cand-list"></div>
+      <div class="modal-actions">
+        <button class="btn ghost" data-close>取消</button>
+        <button class="btn" id="aliasSaveBtn">保存</button>
       </div>
     </div>
   </div>

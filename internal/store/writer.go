@@ -54,17 +54,18 @@ func (s *Store) ReplaceSourceChannels(ctx context.Context, source string, priori
 	for start := 0; start < len(channels); start += batch {
 		end := min(start+batch, len(channels))
 		sb.Reset()
-		sb.WriteString(`INSERT INTO epg_channels (source, priority, xmltv_id, name, icon, updated_at) VALUES `)
-		args := make([]any, 0, (end-start)*6)
+		sb.WriteString(`INSERT INTO epg_channels (source, priority, xmltv_id, name, search_key, icon, updated_at) VALUES `)
+		args := make([]any, 0, (end-start)*7)
 		for i, c := range channels[start:end] {
 			if i > 0 {
 				sb.WriteByte(',')
 			}
-			sb.WriteString("(?,?,?,?,?,?)")
-			args = append(args, source, priority, c.XmltvID, c.Name, c.Icon, now)
+			sb.WriteString("(?,?,?,?,?,?,?)")
+			args = append(args, source, priority, c.XmltvID, c.Name, SearchKey(c.Name), c.Icon, now)
 		}
 		sb.WriteString(` ON DUPLICATE KEY UPDATE
-			priority=VALUES(priority), name=VALUES(name), icon=VALUES(icon), updated_at=VALUES(updated_at)`)
+			priority=VALUES(priority), name=VALUES(name), search_key=VALUES(search_key),
+			icon=VALUES(icon), updated_at=VALUES(updated_at)`)
 		if _, err := s.db.ExecContext(ctx, sb.String(), args...); err != nil {
 			return nil, fmt.Errorf("写入源 %s 频道失败: %w", source, err)
 		}

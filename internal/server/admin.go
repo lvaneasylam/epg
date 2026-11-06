@@ -229,9 +229,10 @@ func (s *Server) adminSyncSource(w http.ResponseWriter, r *http.Request) {
 // bindingView 绑定列表视图：对外频道 + 生效来源 + 候选数 + 首页显示状态。
 type bindingView struct {
 	ChannelName      string     `json:"channel_name"`       // 对外频道名
-	Mode             string     `json:"mode"`               // auto / manual
+	Mode             string     `json:"mode"`               // auto / manual / alias
 	TargetName       string     `json:"target_name"`        // 生效频道显示名
 	TargetSource     string     `json:"target_source"`      // 生效来源
+	TargetChannelID  int64      `json:"target_channel_id"`  // 生效频道 id（行「别名」按钮直连绑定目标）
 	Candidates       int        `json:"candidates"`         // 跨源同名频道数（备用源数）
 	ChannelUpdatedAt *time.Time `json:"channel_updated_at"` // 生效频道行的更新时间（所属源最近同步）
 	Hidden           bool       `json:"hidden"`             // 是否隐藏（不在首页时间轴显示）
@@ -239,7 +240,9 @@ type bindingView struct {
 }
 
 // adminListBindings GET /api/admin/bindings
-// 返回全部对外频道（去重后）的绑定视图：手动绑定标记 manual，其余 auto。
+// 返回全部对外频道（去重后）的绑定视图：手动绑定标记 manual，其余 auto；
+// 绑定名不在库频道中的（别名绑定，如「凤凰卫视中文台」→凤凰中文）追加为
+// 独立 alias 行，供展示与解绑。
 func (s *Server) adminListBindings(w http.ResponseWriter, r *http.Request) {
 	all, err := s.store.AllChannels(r.Context())
 	if err != nil {
@@ -267,13 +270,16 @@ func (s *Server) adminListBindings(w http.ResponseWriter, r *http.Request) {
 
 	channels := store.ApplyBindings(all, nil2Map(bindings))
 	out := make([]bindingView, 0, len(channels))
+	inLib := make(map[string]bool, len(channels))
 	for _, c := range channels {
+		inLib[c.Name] = true
 		t := c.UpdatedAt
 		v := bindingView{
 			ChannelName:      c.Name,
 			Mode:             "auto",
 			TargetName:       c.Name,
 			TargetSource:     c.Source,
+			TargetChannelID:  c.ID,
 			Candidates:       len(byName[c.Name]) - 1,
 			ChannelUpdatedAt: &t,
 			Hidden:           hidden[strings.ToLower(c.Name)],
@@ -284,10 +290,26 @@ func (s *Server) adminListBindings(w http.ResponseWriter, r *http.Request) {
 				v.TargetName = b.TargetName
 				v.TargetSource = b.TargetSource
 			}
+			v.TargetChannelID = b.TargetChannel
 			t := b.UpdatedAt
 			v.UpdatedAt = &t
 		}
 		out = append(out, v)
+	}
+	// 纯别名绑定：绑定名无对应库频道，追加独立行；改绑走同名覆盖（SetBinding upsert）
+	for _, b := range bindings {
+		if inLib[b.ChannelName] {
+			continue
+		}
+		t := b.UpdatedAt
+		out = append(out, bindingView{
+			ChannelName:      b.ChannelName,
+			Mode:             "alias",
+			TargetName:       b.TargetName,
+			TargetSource:     b.TargetSource,
+			TargetChannelID:  b.TargetChannel,
+			ChannelUpdatedAt: &t, // 库内无此频道，展示绑定维护时间
+		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }

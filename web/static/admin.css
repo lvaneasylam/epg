@@ -138,6 +138,7 @@ body {
 }
 .bind-mode.auto { background: #e6f7e6; color: #389e0d; }
 .bind-mode.manual { background: #f4ebff; color: #722ed1; }
+.bind-mode.alias { background: #fff7e6; color: #d46b08; }
 
 /* 弹窗 */
 .modal-mask {

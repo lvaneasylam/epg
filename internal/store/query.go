@@ -13,7 +13,7 @@ import (
 // 避免依赖 ONLY_FULL_GROUP_BY 等不确定的 sql_mode 行为。
 func (s *Store) AllChannels(ctx context.Context) ([]Channel, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, source, priority, xmltv_id, name, icon, updated_at FROM epg_channels`)
+		`SELECT id, source, priority, xmltv_id, name, search_key, icon, updated_at FROM epg_channels`)
 	if err != nil {
 		return nil, err
 	}
@@ -21,7 +21,7 @@ func (s *Store) AllChannels(ctx context.Context) ([]Channel, error) {
 	var out []Channel
 	for rows.Next() {
 		var c Channel
-		if err := rows.Scan(&c.ID, &c.Source, &c.Priority, &c.XmltvID, &c.Name, &c.Icon, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Source, &c.Priority, &c.XmltvID, &c.Name, &c.SearchKey, &c.Icon, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -29,12 +29,17 @@ func (s *Store) AllChannels(ctx context.Context) ([]Channel, error) {
 	return out, rows.Err()
 }
 
+// isBetter 同名多候选时 c 是否优于 cur：priority 小者优先，再 id 小者优先。
+func isBetter(c, cur *Channel) bool {
+	return c.Priority < cur.Priority || (c.Priority == cur.Priority && c.ID < cur.ID)
+}
+
 // DedupChannels 跨源同名去重：每个频道名只保留最优源的一条记录。
 func DedupChannels(all []Channel) []Channel {
 	best := make(map[string]Channel, len(all))
 	for _, c := range all {
 		cur, ok := best[c.Name]
-		if !ok || c.Priority < cur.Priority || (c.Priority == cur.Priority && c.ID < cur.ID) {
+		if !ok || isBetter(&c, &cur) {
 			best[c.Name] = c
 		}
 	}
@@ -114,8 +119,29 @@ func sortChannels(cs []Channel) {
 	}
 }
 
-// FindChannel 按频道名精确查找：手动绑定优先 → 名字精确（utf8mb4 排序规则
-// 不区分大小写，多同名取最优源）→ 回退 xmltv_id 匹配。
+// looseMatch 宽松名匹配（search_key 等值比较，键由入库时 SearchKey 生成）：
+// 多命中取最优源（与精确匹配同口径）。搜索键为空的查询名不参与，避免误伤。
+func looseMatch(all []Channel, name string) *Channel {
+	key := SearchKey(name)
+	if key == "" {
+		return nil
+	}
+	var best *Channel
+	for i := range all {
+		if all[i].SearchKey != key {
+			continue
+		}
+		c := &all[i]
+		if best == nil || isBetter(c, best) {
+			best = c
+		}
+	}
+	return best
+}
+
+// FindChannel 按频道名查找：手动绑定优先 → 名字精确（多同名取最优源）→
+// 回退 xmltv_id 匹配 → 宽松匹配（按 search_key：小写+去空白+去「台/频道」
+// 尾缀，如请求「NOW新闻」命中库内「Now新闻台」、「HOY77」命中「HOY 77」）。
 func (s *Store) FindChannel(ctx context.Context, name string) (*Channel, error) {
 	// 手动绑定优先
 	if bc, err := s.bindingChannel(ctx, name); err != nil {
@@ -130,11 +156,8 @@ func (s *Store) FindChannel(ctx context.Context, name string) (*Channel, error) 
 	var fallback *Channel
 	for i := range all {
 		c := &all[i]
-		if c.Name == name {
-			if fallback == nil || c.Priority < fallback.Priority ||
-				(c.Priority == fallback.Priority && c.ID < fallback.ID) {
-				fallback = c
-			}
+		if c.Name == name && (fallback == nil || isBetter(c, fallback)) {
+			fallback = c
 		}
 	}
 	if fallback != nil {
@@ -145,6 +168,9 @@ func (s *Store) FindChannel(ctx context.Context, name string) (*Channel, error) 
 			c := all[i]
 			return &c, nil
 		}
+	}
+	if loose := looseMatch(all, name); loose != nil {
+		return loose, nil
 	}
 	return nil, nil
 }

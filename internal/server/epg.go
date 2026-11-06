@@ -115,6 +115,7 @@ func buildEPGBody(chName, dateStr, icon string, progs []store.Programme,
 //   - ch 缺省 → 任意一个当日有节目的频道（公版 DIYP 接口同款行为，
 //     避免播放器无参探测拿到错误 JSON）
 //   - 频道查找顺序：手动绑定 → 名字精确（不区分大小写）→ xmltv_id 匹配
+//     → 宽松匹配（去空白、去「台/频道」尾缀：NOW新闻→NOW新闻台、HOY77→HOY 77）
 func (s *Server) handleEPG(w http.ResponseWriter, r *http.Request) {
 	// 查询名统一转简体：频道名入库已统一简体，繁体输入（如「衛視中文台」）
 	// 转换后即可命中；缓存键基于转换后的 ch，繁简输入共享同一条目

@@ -179,11 +179,13 @@ async function loadBindings() {
 
 function renderBindStats() {
   const manual = bindings.filter((b) => b.mode === "manual").length;
-  const auto = bindings.length - manual;
+  const alias = bindings.filter((b) => b.mode === "alias").length;
+  const auto = bindings.length - manual - alias;
   $("bindStats").innerHTML = `
     <span>频道 <b>${bindings.length}</b></span>
     <span>自动 <b>${auto}</b></span>
-    <span class="lock">🔒 手动锁定 <b>${manual}</b></span>`;
+    <span class="lock">🔒 手动锁定 <b>${manual}</b></span>
+    <span class="lock">🏷️ 别名 <b>${alias}</b></span>`;
 }
 
 function renderBindRows() {
@@ -196,18 +198,20 @@ function renderBindRows() {
   $("bindEmpty").hidden = list.length > 0;
   for (const b of list) {
     const tr = document.createElement("tr");
+    const modeBadge = b.mode === "manual" ? "🔒 手动" : b.mode === "alias" ? "🏷️ 别名" : "🔄 自动";
     tr.innerHTML = `
       <td>${esc(b.channel_name)}</td>
-      <td><span class="bind-mode ${b.mode}">${b.mode === "manual" ? "🔒 手动" : "🔄 自动"}</span></td>
+      <td><span class="bind-mode ${b.mode}">${modeBadge}</span></td>
       <td>${esc(b.target_name || "—")}</td>
       <td>${esc(b.target_source || "—")}</td>
       <td>${b.candidates > 0 ? "+" + b.candidates + " 个备用源" : "—"}</td>
       <td title="${fmtTime(b.channel_updated_at)}">${ago(b.channel_updated_at)}</td>
-      <td><input type="checkbox" class="vis-check" data-hide="${esc(b.channel_name)}"
-        ${b.hidden ? "" : "checked"} title="勾选=首页显示"></td>
+      <td>${b.mode === "alias" ? "—" : `<input type="checkbox" class="vis-check" data-hide="${esc(b.channel_name)}"
+        ${b.hidden ? "" : "checked"} title="勾选=首页显示">`}</td>
       <td><div class="op-cell">
-        <button class="btn ghost mini" data-pick="${esc(b.channel_name)}">选择</button>
-        ${b.mode === "manual" ? `<button class="btn danger mini" data-unbind="${esc(b.channel_name)}">解绑</button>` : ""}
+        ${b.mode !== "alias" ? `<button class="btn ghost mini" data-pick="${esc(b.channel_name)}">选择</button>` : ""}
+        ${b.mode !== "alias" ? `<button class="btn ghost mini" data-alias="${b.target_channel_id}" data-alias-name="${esc(b.target_name || b.channel_name)}" data-alias-src="${esc(b.target_source || "")}" title="给该频道添加一个别名（查询别名返回本频道的节目）">别名</button>` : ""}
+        ${b.mode !== "auto" ? `<button class="btn danger mini" data-unbind="${esc(b.channel_name)}">解绑</button>` : ""}
       </div></td>`;
     tb.appendChild(tr);
   }
@@ -246,6 +250,16 @@ let bindingSel = null;
 let bindingCands = []; // 候选全量数据（含全日节目），供对比浮窗渲染
 
 $("bindRows").addEventListener("click", async (e) => {
+  // 行「别名」按钮：目标频道已锁定（该行当前生效源），只输别名即可
+  const aliasBtn = e.target.closest("[data-alias]");
+  if (aliasBtn) {
+    openAliasModal({
+      id: +aliasBtn.dataset.alias,
+      name: aliasBtn.dataset.aliasName,
+      source: aliasBtn.dataset.aliasSrc,
+    });
+    return;
+  }
   const pick = e.target.closest("[data-pick]")?.dataset.pick;
   const unbind = e.target.closest("[data-unbind]")?.dataset.unbind;
   if (unbind) {
@@ -324,12 +338,78 @@ $("saveBindBtn").addEventListener("click", async () => {
   } catch (err) { toast(err.message); }
 });
 
+/* ---------- 别名绑定：自定义名字 → 库内频道（改绑=同名覆盖保存） ---------- */
+let aliasSel = null;      // 别名弹窗当前选中的目标频道 id
+let aliasDebounce = null; // 目标频道名输入防抖
+
+// openAliasModal 打开别名弹窗：无参=完整模式（输目标名选源）；
+// 传 target=行按钮预填（目标已锁定该行生效源，只输别名）
+function openAliasModal(target) {
+  $("aliasName").value = "";
+  $("aliasTarget").value = "";
+  $("aliasCands").innerHTML = "";
+  if (target) {
+    aliasSel = target.id;
+    $("aliasTargetInfo").textContent = `已锁定目标：${target.name}${target.source ? " · " + target.source : ""}`;
+    $("aliasTargetInfo").hidden = false;
+    $("aliasTargetLabel").hidden = true;
+  } else {
+    aliasSel = null;
+    $("aliasTargetInfo").hidden = true;
+    $("aliasTargetLabel").hidden = false;
+  }
+  $("aliasModal").hidden = false;
+  $("aliasName").focus();
+}
+
+$("aliasAddBtn").addEventListener("click", () => openAliasModal());
+
+// 目标频道名输入（防抖）→ 拉跨源候选；datalist 补全与手输统一走 candidates 接口
+$("aliasTarget").addEventListener("input", () => {
+  clearTimeout(aliasDebounce);
+  aliasSel = null;
+  const name = $("aliasTarget").value.trim();
+  if (!name) { $("aliasCands").innerHTML = ""; return; }
+  aliasDebounce = setTimeout(async () => {
+    $("aliasCands").innerHTML = "加载中…";
+    try {
+      const cands = await api("/bindings/candidates?name=" + encodeURIComponent(name));
+      $("aliasCands").innerHTML = cands.length
+        ? cands.map((c) => `
+          <div class="cand" data-id="${c.id}">
+            <div class="cn">${esc(c.name)}</div>
+            <div class="cs">来源 ${esc(c.source)} · 优先级 ${c.priority} · 今日节目 ${c.today_programs ?? "?"} 条</div>
+          </div>`).join("")
+        : '<div class="hint">无候选（该名字无跨源频道）</div>';
+    } catch (err) { $("aliasCands").innerHTML = "加载失败：" + esc(err.message); }
+  }, 300);
+});
+
+$("aliasCands").addEventListener("click", (e) => {
+  const c = e.target.closest(".cand");
+  if (!c) return;
+  aliasSel = +c.dataset.id;
+  $("aliasCands").querySelectorAll(".cand").forEach((x) => x.classList.toggle("sel", x === c));
+});
+
+$("aliasSaveBtn").addEventListener("click", async () => {
+  const name = $("aliasName").value.trim();
+  if (!name) { toast("请输入别名"); return; }
+  if (!aliasSel) { toast("请先选择目标频道"); return; }
+  try {
+    await api("/bindings", { method: "PUT", body: { channel_name: name, target_channel_id: aliasSel } });
+    $("aliasModal").hidden = true;
+    toast("别名已保存"); loadBindings();
+  } catch (err) { toast(err.message); }
+});
+
 /* ---------- 弹窗通用关闭 ---------- */
 document.querySelectorAll("[data-close]").forEach((b) =>
   b.addEventListener("click", () => {
     $("sourceModal").hidden = true;
     $("bindModal").hidden = true;
     $("iconBindModal").hidden = true;
+    $("aliasModal").hidden = true;
     $("comparePop").hidden = true;
   }));
 document.querySelectorAll(".modal-mask").forEach((m) =>

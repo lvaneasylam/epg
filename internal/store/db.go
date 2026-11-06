@@ -74,6 +74,7 @@ func (s *Store) Migrate() error {
   priority   INT           NOT NULL DEFAULT 0 COMMENT '源优先级，越小越优先',
   xmltv_id   VARCHAR(128)  NOT NULL COMMENT 'XMLTV channel id',
   name       VARCHAR(128)  NOT NULL COMMENT '频道显示名，对外查询键',
+  search_key VARCHAR(128)  NOT NULL DEFAULT '' COMMENT '搜索键：小写去空白去台/频道尾缀（宽松查找用）',
   icon       VARCHAR(512)  NOT NULL DEFAULT '',
   updated_at DATETIME      NOT NULL,
   PRIMARY KEY (id),
@@ -130,6 +131,58 @@ func (s *Store) Migrate() error {
 	for _, ddl := range schema {
 		if _, err := s.db.Exec(ddl); err != nil {
 			return fmt.Errorf("建表失败: %w", err)
+		}
+	}
+	return s.migrateSearchKey()
+}
+
+// migrateSearchKey 为存量库补 epg_channels.search_key 列并回填
+// （MySQL 5.6 无 ADD COLUMN IF NOT EXISTS，查 information_schema 判断）。
+// 加列带 DEFAULT '' 不动存量数据；回填只写新列。若日后归一化规则变更，
+// 重刷全表：UPDATE epg_channels SET search_key='' 后重启即自动回填。
+func (s *Store) migrateSearchKey() error {
+	var n int
+	if err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM information_schema.COLUMNS
+		 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'epg_channels'
+		   AND COLUMN_NAME = 'search_key'`).Scan(&n); err != nil {
+		return fmt.Errorf("检查 search_key 列失败: %w", err)
+	}
+	if n == 0 {
+		if _, err := s.db.Exec(
+			`ALTER TABLE epg_channels
+			 ADD COLUMN search_key VARCHAR(128) NOT NULL DEFAULT ''
+			 COMMENT '搜索键：小写去空白去台/频道尾缀（宽松查找用）' AFTER name`); err != nil {
+			return fmt.Errorf("加 search_key 列失败: %w", err)
+		}
+	}
+	// 幂等回填：只补空串行（加列后全表；规则重刷后为差异行），
+	// SearchKey 本身为空串的极端脏名不构成死循环——单趟扫描不迭代到收敛
+	rows, err := s.db.Query(`SELECT id, name FROM epg_channels WHERE search_key = ''`)
+	if err != nil {
+		return fmt.Errorf("回填 search_key 读取失败: %w", err)
+	}
+	type row struct {
+		id   int64
+		name string
+	}
+	var pending []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.name); err != nil {
+			rows.Close()
+			return fmt.Errorf("回填 search_key 读取失败: %w", err)
+		}
+		pending = append(pending, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("回填 search_key 读取失败: %w", err)
+	}
+	for _, r := range pending {
+		if _, err := s.db.Exec(
+			`UPDATE epg_channels SET search_key = ? WHERE id = ?`, SearchKey(r.name), r.id); err != nil {
+			return fmt.Errorf("回填 search_key 写入失败(id=%d): %w", r.id, err)
 		}
 	}
 	return nil

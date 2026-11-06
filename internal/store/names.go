@@ -1,15 +1,49 @@
-// 频道名统一简体的存量配置迁移：hidden/bindings/icon-binds 三张表按
-// channel_name 键控，频道名入库转简体后这些键需同步转换，否则用户配置
-// （隐藏、手动绑定）对繁体名频道失效。启动时一次性执行，幂等。
+// 频道名归一化（搜索键）与统一简体的存量配置迁移：hidden/bindings/
+// icon-binds 三张表按 channel_name 键控，频道名入库转简体后这些键需同步
+// 转换，否则用户配置（隐藏、手动绑定）对繁体名频道失效。启动时一次性执行，幂等。
 package store
 
 import (
 	"context"
 	"log"
 	"strings"
+	"unicode"
 
 	"goepg/internal/t2s"
 )
+
+// SearchKey 生成频道搜索键：小写 + 去全部空白 + 全角 ASCII 转半角 +
+// 迭代去尾部「台/频道」。入库时随 name 一并写入 epg_channels.search_key，
+// 供 /api/epg 宽松匹配（仅作内部查找键，不进任何对外响应）：请求名与
+// 库内名仅差大小写/空格/台·频道尾缀时仍可命中，如
+//「NOW新闻」→「Now新闻台」、「HOY77」→「HOY 77」、「凤凰中文」→「凤凰中文频道」。
+func SearchKey(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		if unicode.IsSpace(r) { // 去全部空白（空格/tab/全角空格/NBSP 等）
+			continue
+		}
+		if r >= '！' && r <= '～' { // 全角 ASCII → 半角（ＮＯＷ→NOW）
+			r -= '！' - '!'
+		}
+		if r >= 'A' && r <= 'Z' { // 统一小写
+			r += 'a' - 'A'
+		}
+		b.WriteRune(r)
+	}
+	s := b.String()
+	for { // 迭代去尾缀，覆盖「XX频道台」等罕见叠缀
+		switch {
+		case strings.HasSuffix(s, "台"):
+			s = strings.TrimSuffix(s, "台")
+		case strings.HasSuffix(s, "频道"):
+			s = strings.TrimSuffix(s, "频道")
+		default:
+			return s
+		}
+	}
+}
 
 // planRenames 计算需改名的行：old -> 转简体后的 new。
 // 撞名（转换后的名字在现有集合中已存在）跳过，保留现有行——

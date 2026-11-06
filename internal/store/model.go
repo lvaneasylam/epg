@@ -9,6 +9,7 @@ type Channel struct {
 	Priority  int       `json:"priority"`
 	XmltvID   string    `json:"xmltv_id"`
 	Name      string    `json:"name"`
+	SearchKey string    `json:"-"` // 搜索键（SearchKey(name)），仅内部宽松查找，不对外
 	Icon      string    `json:"icon"`
 	UpdatedAt time.Time `json:"updated_at"` // 所属源最近一次同步时间
 }
