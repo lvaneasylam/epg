@@ -48,6 +48,10 @@ type Server struct {
 	// 防止并发预热重复打满数据库与 Redis。
 	warmMu sync.Mutex
 
+	// epgFlight /api/epg 同 key 回源合并锁：并发未命中串行化，
+	// 后到者复查缓存，惊群合并为一次回源（见 flight.go）。
+	epgFlight keyedFlight
+
 	httpServer *http.Server
 }
 

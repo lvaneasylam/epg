@@ -10,6 +10,8 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -18,6 +20,14 @@ import (
 // Store MySQL 数据访问入口。
 type Store struct {
 	db *sql.DB
+
+	// snap 频道元数据快照（进程内缓存）：读路径（FindChannel/timeline 回源）
+	// 免去每请求的元数据 WAN 查询；写路径触发后台强制刷新、旧快照续供，
+	// TTL 兜底跨进程变更（见 snapshot.go）。
+	snap         atomic.Pointer[channelSnapshot]
+	snapMu       sync.Mutex  // 快照重建互斥
+	refreshing   atomic.Bool // 后台刷新单飞标记（合并连续触发）
+	pendingForce atomic.Bool // 单飞期间到达的强制刷新标记（循环补跑）
 }
 
 // Open 建立连接池并强制统一 DSN 关键参数（parseTime、loc=配置时区），保证
@@ -138,8 +148,8 @@ func (s *Store) Migrate() error {
 
 // migrateSearchKey 为存量库补 epg_channels.search_key 列并回填
 // （MySQL 5.6 无 ADD COLUMN IF NOT EXISTS，查 information_schema 判断）。
-// 加列带 DEFAULT '' 不动存量数据；回填只写新列。若日后归一化规则变更，
-// 重刷全表：UPDATE epg_channels SET search_key='' 后重启即自动回填。
+// 加列带 DEFAULT ” 不动存量数据；回填只写新列。若日后归一化规则变更，
+// 重刷全表：UPDATE epg_channels SET search_key=” 后重启即自动回填。
 func (s *Store) migrateSearchKey() error {
 	var n int
 	if err := s.db.QueryRow(

@@ -72,7 +72,41 @@ func (s *Server) watchEPGWarm() {
 	}
 }
 
-// warmEPGCache 预热昨/今/明三天全部对外频道的 /api/epg 响应。
+// warmEntry 一条待预写的 /api/epg 缓存条目：chName 为对外查询名（缓存键
+// 与 channel_name 回显值），channelID 为节目来源行（绑定别名指向目标行）。
+type warmEntry struct {
+	chName    string
+	channelID int64
+}
+
+// warmEntries 纯函数：预热键集合 = 代表频道 + 全部有效绑定的对外名。
+// 纯别名（绑定名不在库内，如 CCTV-2→CCTV2）与绑定名≠代表名的绑定由此
+// 进预热——此前它们永不预热，别名流量永远走回源路径。
+// 悬空绑定（目标行已被同步清理）跳过：预热不得把空节目单钉进长效缓存，
+// 请求路径对悬空绑定回退名字匹配（行为一致）。
+// 同名绑定（绑定名=代表名）的键由代表条目产出（ApplyBindings 已把代表
+// 替换为绑定目标），按名去重不重复产出。
+func warmEntries(channels []store.Channel, bindings store.BindingMap,
+	byID map[int64]store.Channel) []warmEntry {
+	seen := make(map[string]bool, len(channels)+len(bindings))
+	out := make([]warmEntry, 0, len(channels)+len(bindings))
+	for _, c := range channels {
+		seen[c.Name] = true
+		out = append(out, warmEntry{chName: c.Name, channelID: c.ID})
+	}
+	for name, id := range bindings {
+		if seen[name] {
+			continue
+		}
+		if _, ok := byID[id]; !ok {
+			continue // 悬空绑定
+		}
+		out = append(out, warmEntry{chName: name, channelID: id})
+	}
+	return out
+}
+
+// warmEPGCache 预热昨/今/明三天全部对外频道（含绑定别名）的 /api/epg 响应。
 // 逐天处理控制内存峰值；空节目频道也写缓存（值为合法空结构），
 // 避免无节目频道每次请求都回源。
 func (s *Server) warmEPGCache() {
@@ -94,6 +128,23 @@ func (s *Server) warmEPGCache() {
 	}
 	channels := store.ApplyBindings(all, bindings) // 对外代表频道，与 /api/epg 查找口径一致
 
+	byID := make(map[int64]store.Channel, len(all))
+	for _, c := range all {
+		byID[c.ID] = c
+	}
+	entries := warmEntries(channels, bindings, byID)
+
+	// 节目查询 id 集合：代表频道 ∪ 绑定目标（目标可能是非代表行，
+	// 只查代表会漏掉绑定目标行的节目）
+	idSet := make(map[int64]bool, len(entries))
+	for _, e := range entries {
+		idSet[e.channelID] = true
+	}
+	ids := make([]int64, 0, len(idSet))
+	for id := range idSet {
+		ids = append(ids, id)
+	}
+
 	start := time.Now()
 	total := 0
 	today := epgtime.DayStart(time.Now(), s.tz())
@@ -101,31 +152,27 @@ func (s *Server) warmEPGCache() {
 		day := today.AddDate(0, 0, off)
 		dateStr := epgtime.FormatDate(day)
 
-		ids := make([]int64, 0, len(channels))
-		for _, c := range channels {
-			ids = append(ids, c.ID)
-		}
 		progs, err := s.store.ProgrammesBetween(ctx, ids, day, day.Add(24*time.Hour), true)
 		if err != nil {
 			log.Printf("[warm] 预热失败（%s 节目查询）: %v", dateStr, err)
 			return
 		}
-		byChannel := make(map[int64][]store.Programme, len(channels))
+		byChannel := make(map[int64][]store.Programme, len(ids))
 		for _, p := range progs {
 			byChannel[p.ChannelID] = append(byChannel[p.ChannelID], p)
 		}
 
-		kvs := make([]cache.KV, 0, len(channels))
-		for _, c := range channels {
-			body := buildEPGBody(c.Name, dateStr, iconJoin(s.cfg.Icon.BaseURL, c.Name),
-				byChannel[c.ID], day, s.tz())
-			kvs = append(kvs, cache.KV{Key: epgCacheKey(c.Name, dateStr), Val: body})
+		kvs := make([]cache.KV, 0, len(entries))
+		for _, e := range entries {
+			body := buildEPGBody(e.chName, dateStr, iconJoin(s.cfg.Icon.BaseURL, e.chName),
+				byChannel[e.channelID], day, s.tz())
+			kvs = append(kvs, cache.KV{Key: epgCacheKey(e.chName, dateStr), Val: body})
 		}
 		s.cache.MSet(ctx, kvs, epgWarmTTL)
 		total += len(kvs)
 	}
-	log.Printf("[warm] epg 热缓存预热完成: %d 频道 × 3 天 = %d 键, 耗时 %s",
-		len(channels), total, time.Since(start).Round(time.Millisecond))
+	log.Printf("[warm] epg 热缓存预热完成: %d 对外名（含 %d 绑定别名）× 3 天 = %d 键, 耗时 %s",
+		len(entries), len(entries)-len(channels), total, time.Since(start).Round(time.Millisecond))
 
 	s.warmTimeline(ctx, all, bindings, today)
 }

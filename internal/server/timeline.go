@@ -170,12 +170,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	all, err := s.store.AllChannels(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "数据库查询失败"})
-		return
-	}
-	bindings, err := s.store.BindingChannelMap(r.Context())
+	// 频道/绑定走进程内快照（miss 重建为低频路径，≤30s 旧的元数据足够新）；
+	// HiddenSet 小表且含管理操作强一致语义，保持直查
+	all, bindings, err := s.store.ChannelMetaSnapshot(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "数据库查询失败"})
 		return

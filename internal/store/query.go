@@ -139,38 +139,19 @@ func looseMatch(all []Channel, name string) *Channel {
 	return best
 }
 
-// FindChannel 按频道名查找：手动绑定优先 → 名字精确（多同名取最优源）→
-// 回退 xmltv_id 匹配 → 宽松匹配（按 search_key：小写+去空白+去「台/频道」
-// 尾缀，如请求「NOW新闻」命中库内「Now新闻台」、「HOY77」命中「HOY 77」）。
+// FindChannel 按频道名查找（走进程内快照，0 条元数据查询）：
+// 手动绑定优先（小写键，保持表 collation 的大小写不敏感语义）→ 名字精确
+// （多同名取最优源）→ 回退 xmltv_id 匹配 → 宽松匹配（按 search_key：
+// 小写+去空白+去「台/频道」尾缀，如请求「NOW新闻」命中库内「Now新闻台」、
+// 「HOY77」命中「HOY 77」）。悬空绑定（目标行已删）回退名字匹配。
 func (s *Store) FindChannel(ctx context.Context, name string) (*Channel, error) {
-	// 手动绑定优先
-	if bc, err := s.bindingChannel(ctx, name); err != nil {
-		return nil, err
-	} else if bc != nil {
-		return bc, nil
-	}
-	all, err := s.AllChannels(ctx)
+	snap, err := s.channelSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var fallback *Channel
-	for i := range all {
-		c := &all[i]
-		if c.Name == name && (fallback == nil || isBetter(c, fallback)) {
-			fallback = c
-		}
-	}
-	if fallback != nil {
-		return fallback, nil
-	}
-	for i := range all {
-		if all[i].XmltvID == name {
-			c := all[i]
-			return &c, nil
-		}
-	}
-	if loose := looseMatch(all, name); loose != nil {
-		return loose, nil
+	if c := findInSnapshot(snap, name); c != nil {
+		out := *c // 值拷贝返回，防快照共享指针被调用方修改
+		return &out, nil
 	}
 	return nil, nil
 }

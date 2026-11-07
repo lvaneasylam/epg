@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"time"
 )
 
@@ -25,6 +24,9 @@ func (s *Store) SetBinding(ctx context.Context, channelName string, targetChanne
 		 VALUES (?, ?, ?, ?)
 		 ON DUPLICATE KEY UPDATE target_channel_id=?, updated_at=?`,
 		channelName, targetChannelID, now, now, targetChannelID, now)
+	if err == nil {
+		s.invalidateSnapshot() // 绑定变更即时生效（同进程读路径）
+	}
 	return err
 }
 
@@ -32,6 +34,9 @@ func (s *Store) SetBinding(ctx context.Context, channelName string, targetChanne
 func (s *Store) DeleteBinding(ctx context.Context, channelName string) error {
 	_, err := s.db.ExecContext(ctx,
 		`DELETE FROM epg_bindings WHERE channel_name=?`, channelName)
+	if err == nil {
+		s.invalidateSnapshot()
+	}
 	return err
 }
 
@@ -55,22 +60,4 @@ func (s *Store) ListBindings(ctx context.Context) ([]BindingRow, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
-}
-
-// bindingChannel 查绑定目标的频道行，未绑定返回 nil。
-func (s *Store) bindingChannel(ctx context.Context, name string) (*Channel, error) {
-	var c Channel
-	err := s.db.QueryRowContext(ctx,
-		`SELECT c.id, c.source, c.priority, c.xmltv_id, c.name, c.icon
-		 FROM epg_bindings b
-		 JOIN epg_channels c ON c.id = b.target_channel_id
-		 WHERE b.channel_name = ?`, name).
-		Scan(&c.ID, &c.Source, &c.Priority, &c.XmltvID, &c.Name, &c.Icon)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &c, nil
 }

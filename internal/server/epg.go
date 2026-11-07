@@ -143,16 +143,9 @@ func (s *Server) handleEPG(w http.ResponseWriter, r *http.Request) {
 		ch = name
 	}
 
-	// 命中缓存直接返回（固定键：昨/今/明热数据由同步后预热覆盖刷新，不随
-	// 数据版本失效——版本键会让每次同步/重启后全量回源，正是响应慢的主因）
-	cacheKey := epgCacheKey(ch, dateStr)
-	if val, hit := s.cache.Get(r.Context(), cacheKey); hit {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("X-Cache", "hit")
-		_, _ = w.Write(val)
-		return
-	}
-
+	// 频道解析走进程内快照（内存级，含绑定/宽松匹配）：在缓存查询与合并锁
+	// 之前完成——「频道不存在」直接 404（不回填缓存，进锁会把同 key 的
+	// 不存在请求串成慢队），存在频道也无需在锁内重复解析。
 	channel, err := s.store.FindChannel(r.Context(), ch)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "数据库查询失败"})
@@ -162,6 +155,25 @@ func (s *Server) handleEPG(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "频道不存在: " + ch})
 		return
 	}
+
+	// 命中缓存直接返回（固定键：昨/今/明热数据由同步后预热覆盖刷新，不随
+	// 数据版本失效——版本键会让每次同步/重启后全量回源，正是响应慢的主因）。
+	// 命中在合并锁之外，热路径零劣化。
+	cacheKey := epgCacheKey(ch, dateStr)
+	if val, hit := s.cache.Get(r.Context(), cacheKey); hit {
+		writeEPGBody(w, val, true)
+		return
+	}
+
+	// 同 key 惊群合并：并发未命中串行化，后到者拿到锁先复查缓存，
+	// leader 已回填则按命中返回（节目查询次数=1）。leader 失败不连坐等待者。
+	release := s.epgFlight.acquire(cacheKey)
+	defer release()
+	if val, hit := s.cache.Get(r.Context(), cacheKey); hit {
+		writeEPGBody(w, val, true)
+		return
+	}
+
 	progs, err := s.store.ProgrammesBetween(r.Context(),
 		[]int64{channel.ID}, day, day.Add(24*time.Hour), true)
 	if err != nil {
@@ -172,8 +184,17 @@ func (s *Server) handleEPG(w http.ResponseWriter, r *http.Request) {
 	body := buildEPGBody(ch, dateStr, s.iconURL(r, ch), progs, day, s.tz())
 
 	s.cache.Set(r.Context(), cacheKey, body, s.epgCacheTTL(dateStr))
+	writeEPGBody(w, body, false)
+}
+
+// writeEPGBody 输出 /api/epg 响应体，X-Cache 标记命中缓存与否（调试观测用）。
+func writeEPGBody(w http.ResponseWriter, body []byte, hit bool) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("X-Cache", "miss")
+	if hit {
+		w.Header().Set("X-Cache", "hit")
+	} else {
+		w.Header().Set("X-Cache", "miss")
+	}
 	_, _ = w.Write(body)
 }
 
