@@ -210,7 +210,7 @@ function renderBindRows() {
         ${b.hidden ? "" : "checked"} title="勾选=首页显示">`}</td>
       <td><div class="op-cell">
         ${b.mode !== "alias" ? `<button class="btn ghost mini" data-pick="${esc(b.channel_name)}">选择</button>` : ""}
-        ${b.mode !== "alias" ? `<button class="btn ghost mini" data-alias="${b.target_channel_id}" data-alias-name="${esc(b.target_name || b.channel_name)}" data-alias-src="${esc(b.target_source || "")}" title="给该频道添加一个别名（查询别名返回本频道的节目）">别名</button>` : ""}
+        ${b.mode !== "alias" ? `<button class="btn ghost mini" data-alias="${b.target_channel_id}" data-alias-name="${esc(b.target_name || b.channel_name)}" data-alias-src="${esc(b.target_source || "")}" data-alias-self="${esc(b.channel_name)}" title="给该频道添加一个别名（查询别名返回本频道的节目）">别名</button>` : ""}
         ${b.mode !== "auto" ? `<button class="btn danger mini" data-unbind="${esc(b.channel_name)}">解绑</button>` : ""}
       </div></td>`;
     tb.appendChild(tr);
@@ -257,6 +257,7 @@ $("bindRows").addEventListener("click", async (e) => {
       id: +aliasBtn.dataset.alias,
       name: aliasBtn.dataset.aliasName,
       source: aliasBtn.dataset.aliasSrc,
+      prefill: aliasBtn.dataset.aliasSelf, // 预填该行频道名，作为默认自定义查询名
     });
     return;
   }
@@ -343,9 +344,9 @@ let aliasSel = null;      // 别名弹窗当前选中的目标频道 id
 let aliasDebounce = null; // 目标频道名输入防抖
 
 // openAliasModal 打开别名弹窗：无参=完整模式（输目标名选源）；
-// 传 target=行按钮预填（目标已锁定该行生效源，只输别名）
+// 传 target=行按钮预填（目标已锁定该行生效源，自定义查询名默认填该行频道名）
 function openAliasModal(target) {
-  $("aliasName").value = "";
+  $("aliasName").value = target?.prefill || "";
   $("aliasTarget").value = "";
   $("aliasCands").innerHTML = "";
   if (target) {

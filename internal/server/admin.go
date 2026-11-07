@@ -349,7 +349,7 @@ func (s *Server) adminBindingCandidates(w http.ResponseWriter, r *http.Request) 
 		Programs      []candProg `json:"programs"` // 当日全部节目，供绑定弹窗浮动对比
 	}
 	var ids []int64
-	var out []cand
+	out := []cand{} // 初始化为空切片：无匹配时序列化为 [] 而非 null（前端按数组读取）
 	for _, c := range all {
 		if c.Name == name || c.XmltvID == name {
 			ids = append(ids, c.ID)
