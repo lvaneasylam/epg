@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 )
@@ -17,6 +18,9 @@ func (s *Store) DeleteSourceData(ctx context.Context, source string) error {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM epg_channels WHERE source = ?`, source)
+	if err == nil {
+		s.invalidateSnapshot() // 频道集合已变，快照即时失效
+	}
 	return err
 }
 
@@ -27,12 +31,21 @@ type ChannelInput struct {
 	Icon    string
 }
 
+// sourceChannelRow 同步写回读的源频道行（差量清理与新增频道登记用）。
+type sourceChannelRow struct {
+	id   int64
+	xid  string
+	name string
+}
+
 // ReplaceSourceChannels 同步某源频道：UPSERT（id 稳定，历史节目才挂得住）+
 // 差量清理源里已消失的频道（连同其节目）。
+// hideNew 时把对外名全库首现的频道自动登记进隐藏表（新增频道不上首页，
+// 管理页勾选放行；空库首次导入豁免，保证新部署首页有内容）。
 // 返回 xmltv_id -> 频道 id 映射，供节目写入阶段关联。
 // 源文件内同一 xmltv_id 重复出现时仅保留第一个（真实源数据存在此脏数据，撞 uk 需去重）。
 func (s *Store) ReplaceSourceChannels(ctx context.Context, source string, priority int,
-	channels []ChannelInput) (map[string]int64, error) {
+	channels []ChannelInput, hideNew bool) (map[string]int64, error) {
 	deduped := make([]ChannelInput, 0, len(channels))
 	seen := make(map[string]bool, len(channels))
 	for _, c := range channels {
@@ -46,6 +59,33 @@ func (s *Store) ReplaceSourceChannels(ctx context.Context, source string, priori
 		deduped = append(deduped, c)
 	}
 	channels = deduped
+
+	// 写前"已知名"集合 = 库内全部对外名 ∪ 隐藏表已登记名（跨源，判断
+	// "名字首现"用），放在 UPSERT 前拍快照。并入隐藏表是因为零节目频道
+	// 会被同步收尾清理、下轮源里带节目又回来——不并入的话每轮都被当
+	// "新频道"重复登记（日志误报）；并入后回归频道视为已知，登记语义
+	// 不变（隐藏表本就有其记录）。
+	var knownNames map[string]bool
+	if hideNew {
+		knownNames = make(map[string]bool)
+		rows, err := s.db.QueryContext(ctx,
+			`SELECT name FROM epg_channels UNION SELECT channel_name FROM epg_hidden_channels`)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var n string
+			if err := rows.Scan(&n); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			knownNames[strings.ToLower(n)] = true // 小写归一：对齐表 collation 大小写不敏感语义
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
 
 	// 已有频道行 UPSERT：更新 name/icon/priority/updated_at，id 不变
 	now := time.Now()
@@ -73,18 +113,14 @@ func (s *Store) ReplaceSourceChannels(ctx context.Context, source string, priori
 
 	// 读回该源全部频道行，建映射并找出源里已消失的（连同节目删除）
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, xmltv_id FROM epg_channels WHERE source = ?`, source)
+		`SELECT id, xmltv_id, name FROM epg_channels WHERE source = ?`, source)
 	if err != nil {
 		return nil, err
 	}
-	type existCh struct {
-		id  int64
-		xid string
-	}
-	var existing []existCh
+	var existing []sourceChannelRow
 	for rows.Next() {
-		var e existCh
-		if err := rows.Scan(&e.id, &e.xid); err != nil {
+		var e sourceChannelRow
+		if err := rows.Scan(&e.id, &e.xid, &e.name); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -108,7 +144,62 @@ func (s *Store) ReplaceSourceChannels(ctx context.Context, source string, priori
 	if err := s.DeleteChannels(ctx, vanishedIDs); err != nil {
 		return nil, fmt.Errorf("清理源 %s 消失频道失败: %w", source, err)
 	}
+
+	// 新增频道自动登记隐藏（旧行未改名的名字在 knownNames 中，天然排除；
+	// 用户此前手动隐藏/放行的同名设置由 INSERT IGNORE 保留）
+	if hideNew && len(knownNames) > 0 {
+		if names := newHiddenNames(knownNames, existing); len(names) > 0 {
+			if err := s.hideChannels(ctx, names); err != nil {
+				return nil, fmt.Errorf("登记源 %s 新增频道隐藏失败: %w", source, err)
+			}
+			log.Printf("[store] 源 %s 新增频道 %d 个已自动隐藏（hide_new_channels，管理页勾选放行）",
+				source, len(names))
+		}
+	}
+	s.invalidateSnapshot() // 频道名/icon 可能已变，快照即时失效
 	return m, nil
+}
+
+// newHiddenNames 纯函数：写后该源各行中，对外名不在写前已知名集合（库内
+// ∪ 隐藏表，均小写归一）的视为"未经放行的新名字"（含旧行改名）；跨源
+// 同名（已展示过）不登记；结果去重（保留原大小写，主键 CI 语义下同存）。
+// 空库首次导入的豁免由调用方判断。
+func newHiddenNames(known map[string]bool, rows []sourceChannelRow) []string {
+	emitted := make(map[string]bool, len(rows))
+	var out []string
+	for _, r := range rows {
+		key := strings.ToLower(r.name)
+		if known[key] || emitted[key] {
+			continue
+		}
+		emitted[key] = true
+		out = append(out, r.name)
+	}
+	return out
+}
+
+// hideChannels 批量登记频道隐藏。INSERT IGNORE：同名已存在（用户此前
+// 设置过）保留原设置不动。
+func (s *Store) hideChannels(ctx context.Context, names []string) error {
+	const batch = 500
+	now := time.Now()
+	for start := 0; start < len(names); start += batch {
+		end := min(start+batch, len(names))
+		var sb strings.Builder
+		sb.WriteString(`INSERT IGNORE INTO epg_hidden_channels (channel_name, created_at) VALUES `)
+		args := make([]any, 0, (end-start)*2)
+		for i, n := range names[start:end] {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteString("(?,?)")
+			args = append(args, n, now)
+		}
+		if _, err := s.db.ExecContext(ctx, sb.String(), args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeleteChannels 删除频道行及其全部节目（id 分批）。除源内消失频道的
@@ -136,6 +227,7 @@ func (s *Store) DeleteChannels(ctx context.Context, ids []int64) error {
 			return err
 		}
 	}
+	s.invalidateSnapshot()
 	return nil
 }
 

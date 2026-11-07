@@ -26,6 +26,9 @@ epg:
   fetch_timeout: 3m       # 单源下载超时
   max_source_size_mb: 200 # 单源文件大小上限（防异常大文件）
   default_duration: 30m   # 源数据缺 stop 时的默认节目时长
+  hide_new_channels: true # 同步新增频道自动隐藏（不上首页时间轴，/api/epg 查询不受影响），
+                          # 管理页勾选「首页显示」放行；跨源同名视为已展示不隐藏；
+                          # 空库首次导入不登记（保证新部署首页有内容）
 
 # EPG 源列表（XMLTV 格式，支持 .xml / .xml.gz / .gz，自动识别）
 # name: 源名称（唯一标识，入库关联用）

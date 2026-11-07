@@ -51,6 +51,10 @@ type EPGConfig struct {
 	FetchTimeout    time.Duration `yaml:"fetch_timeout"`
 	MaxSourceSizeMB int           `yaml:"max_source_size_mb"`
 	DefaultDuration time.Duration `yaml:"default_duration"`
+	// HideNewChannels 同步新增的频道自动登记隐藏（不上首页时间轴，
+	// /api/epg 查询不受影响），管理页勾选「首页显示」即放行。仅 Default
+	// 设 true：applyDefaults 无法区分显式 false 与零值，不做补齐。
+	HideNewChannels bool `yaml:"hide_new_channels"`
 }
 
 // Source 单个 EPG 源。
@@ -87,6 +91,7 @@ func Default() *Config {
 			FetchTimeout:    3 * time.Minute,
 			MaxSourceSizeMB: 200,
 			DefaultDuration: 30 * time.Minute,
+			HideNewChannels: true,
 		},
 	}
 }

@@ -311,7 +311,8 @@ func (s *Syncer) doSyncOne(ctx context.Context, src store.SourceRow) error {
 			Icon:    truncate(c.Icon, 512),
 		})
 	}
-	chMap, err := s.store.ReplaceSourceChannels(ctx, src.Name, src.Priority, inputs)
+	chMap, err := s.store.ReplaceSourceChannels(ctx, src.Name, src.Priority, inputs,
+		s.cfg.EPG.HideNewChannels)
 	if err != nil {
 		return err
 	}
